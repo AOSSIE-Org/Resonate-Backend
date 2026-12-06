@@ -17,15 +17,21 @@ module.exports = async function ({ req, res, log, error }) {
   log("Send Notification");
   log(roomId);
   log(payload);
-  let subscriberList = await database.listRows({
-    databaseId: process.env.UpcomingRoomsDataBaseID,
-    tableId: process.env.SubscriberCollectionID,
-    queries: [query.equal('upcomingRoomId', [roomId])]
-  });
-  log("here as well")
-  subscriberList.rows.forEach(subscriber => {
-    if (subscriber["userID"]) subscribersTokens.push(subscriber["userID"]);
-  });
+  const pageSize = 100;
+  let cursor;
+  do {
+    const queries = [query.equal('upcomingRoomId', [roomId]), query.limit(pageSize)];
+    if (cursor) queries.push(query.cursorAfter(cursor));
+    const { rows } = await database.listRows({
+      databaseId: process.env.UpcomingRoomsDataBaseID,
+      tableId: process.env.SubscriberCollectionID,
+      queries
+    });
+    for (const subscriber of rows) {
+      if (subscriber.userID) subscribersTokens.push(subscriber.userID);
+    }
+    cursor = rows.length === pageSize ? rows[rows.length - 1].$id : null;
+  } while (cursor);
   let documentResult = await database.listRows({
     databaseId: process.env.UpcomingRoomsDataBaseID,
     tableId: process.env.UpcomingRoomsCollectionID,

@@ -18,8 +18,38 @@ import {
     applyInteractions,
 } from "./stats.js";
 
+const DEFAULT_MIN_ROOM_PARTICIPANTS = 6;
+const DEFAULT_DAILY_INTERACTION_CAP = 100;
+
+export function parsePositiveIntEnv(raw, fallback) {
+    if (raw === undefined || raw === null) return fallback;
+    const trimmed = String(raw).trim();
+    if (!trimmed) return fallback;
+    const parsed = Number(trimmed);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function parseRequestBody(rawBody) {
+    if (rawBody === undefined || rawBody === null || rawBody === "") {
+        return { ok: true, value: {} };
+    }
+    let parsed = rawBody;
+    if (typeof rawBody === "string") {
+        if (!rawBody.trim()) return { ok: true, value: {} };
+        try {
+            parsed = JSON.parse(rawBody);
+        } catch (_) {
+            return { ok: false };
+        }
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return { ok: false };
+    }
+    return { ok: true, value: parsed };
+}
+
 // The only writer of user_stats. Actions and responses are documented in README.md.
-export default async ({ req, res, log, error }) => {
+export async function handleRecordActivity({ req, res, log, error, tables }) {
     throwIfMissing(process.env, [
         "USER_DATA_DATABASE_ID",
         "USER_STATS_TABLE_ID",
@@ -30,28 +60,27 @@ export default async ({ req, res, log, error }) => {
         "PARTICIPANTS_TABLE_ID",
     ]);
 
-    const tables = new TablesDB(
-        new Client()
-            .setEndpoint(process.env.APPWRITE_ENDPOINT ?? "https://cloud.appwrite.io/v1")
-            .setProject(process.env.APPWRITE_FUNCTION_PROJECT_ID)
-            .setKey(req.headers["x-appwrite-key"])
-    );
-
     // Whoever Appwrite authenticated; a uid in the body is deliberately ignored.
-    const uid = req.headers["x-appwrite-user-id"];
+    const uid = req.headers?.["x-appwrite-user-id"];
     if (!uid) return res.json({ msg: "Not signed in" }, 401);
 
-    let body;
-    try {
-        body = req.body ? JSON.parse(req.body) : {};
-    } catch (_) {
+    const parsedBody = parseRequestBody(req.body);
+    if (!parsedBody.ok) {
         return res.json({ msg: "Malformed request body" }, 400);
     }
+    const body = parsedBody.value;
 
-    const minParticipants = Number(process.env.MIN_ROOM_PARTICIPANTS ?? 6);
-    const dailyCap = Number(process.env.DAILY_INTERACTION_CAP ?? 100);
+    const minParticipants = parsePositiveIntEnv(
+        process.env.MIN_ROOM_PARTICIPANTS,
+        DEFAULT_MIN_ROOM_PARTICIPANTS
+    );
+    const dailyCap = parsePositiveIntEnv(
+        process.env.DAILY_INTERACTION_CAP,
+        DEFAULT_DAILY_INTERACTION_CAP
+    );
     const action = body.action ?? "activity";
     const extra = {};
+    let claimedCreditId = null;
 
     try {
         const before = await readOrCreateStats(tables, uid);
@@ -67,18 +96,20 @@ export default async ({ req, res, log, error }) => {
                 break;
 
             case "roomCredit": {
-                if (!body.roomId || typeof body.roomId !== "string") {
+                const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+                if (!roomId) {
                     return res.json({ msg: "Missing roomId" }, 400);
                 }
                 const credit = await creditRoom({
                     tables,
                     uid,
-                    roomId: body.roomId,
+                    roomId,
                     minParticipants,
                     log,
                 });
                 extra.credited = credit.role !== null;
                 if (credit.reason) extra.reason = credit.reason;
+                if (credit.creditId) claimedCreditId = credit.creditId;
                 if (credit.role === "host") {
                     stats = { ...stats, roomsHosted: stats.roomsHosted + 1 };
                 } else if (credit.role === "moderator") {
@@ -112,6 +143,8 @@ export default async ({ req, res, log, error }) => {
                 data: toRowData(stats),
             });
         }
+        // Clear once user_stats is durably updated so we never roll back a persisted credit.
+        claimedCreditId = null;
 
         return res.json({
             stats,
@@ -119,9 +152,33 @@ export default async ({ req, res, log, error }) => {
             ...extra,
         });
     } catch (e) {
+        if (claimedCreditId) {
+            try {
+                await tables.deleteRow({
+                    databaseId: process.env.USER_DATA_DATABASE_ID,
+                    tableId: process.env.ROOM_CREDITS_TABLE_ID,
+                    rowId: claimedCreditId,
+                });
+            } catch (rollbackErr) {
+                error(
+                    `Failed to roll back room credit ${claimedCreditId}: ${rollbackErr}`
+                );
+            }
+        }
         error(String(e));
         return res.json({ msg: "Could not record activity" }, 500);
     }
+}
+
+export default async ({ req, res, log, error }) => {
+    const tables = new TablesDB(
+        new Client()
+            .setEndpoint(process.env.APPWRITE_ENDPOINT ?? "https://cloud.appwrite.io/v1")
+            .setProject(process.env.APPWRITE_FUNCTION_PROJECT_ID)
+            .setKey(req.headers?.["x-appwrite-key"])
+    );
+
+    return handleRecordActivity({ req, res, log, error, tables });
 };
 
 // Created on first contact, so no signup hook is needed.
@@ -222,7 +279,7 @@ async function creditRoom({ tables, uid, roomId, minParticipants, log }) {
         throw err;
     }
 
-    return { role };
+    return { role, creditId };
 }
 
 // Validates a showcase pick against what the user has actually earned.

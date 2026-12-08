@@ -85,9 +85,11 @@ export function applyDailyActivity(stats, today = utcToday()) {
 // Capped per day: chat and poll interactions cannot be verified server-side.
 export function applyInteractions(stats, amount, dailyCap) {
     const requested = Math.floor(Number(amount));
+    const cap = Math.floor(Number(dailyCap));
     if (!Number.isFinite(requested) || requested <= 0) return stats;
+    if (!Number.isFinite(cap) || cap <= 0) return stats;
 
-    const remaining = Math.max(0, dailyCap - stats.dailyInteractions);
+    const remaining = Math.max(0, cap - stats.dailyInteractions);
     const granted = Math.min(requested, remaining);
     if (granted === 0) return stats;
 

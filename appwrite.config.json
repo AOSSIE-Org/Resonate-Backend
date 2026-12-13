@@ -1364,6 +1364,15 @@
                     "size": 40,
                     "default": null,
                     "encrypt": false
+                },
+                {
+                    "key": "socialLinks",
+                    "type": "string",
+                    "required": false,
+                    "array": true,
+                    "size": 512,
+                    "default": null,
+                    "encrypt": false
                 }
             ],
             "indexes": [

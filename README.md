@@ -43,6 +43,10 @@ Everything else runs unattended. Expect 5–15 minutes, most of it building the 
 > in the `x-appwrite-key` header, scoped to the `scopes` that function declares in `appwrite.config.json`.
 > Nothing long-lived has to be created, pasted or kept in sync.
 
+> **Local rate limiting.** `init.sh` and `init.ps1` set `_APP_OPTIONS_ABUSE="disabled"` in
+> `appwrite/.env` so batch-pushing all 23 functions does not hit Appwrite's rate limits. Keep
+> `_APP_OPTIONS_ABUSE="enabled"` on production deployments.
+
 ### Verify it worked
 
 ```bash

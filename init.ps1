@@ -49,26 +49,44 @@ docker run -it --add-host host.docker.internal:host-gateway --rm `
     appwrite/appwrite:2.5.0 `
     --interactive=N --http-port=80 --https-port=443 --database=mariadb --topology=combined
 
-# Add node-24 to _APP_FUNCTIONS_RUNTIMES; the installer omits it, but every
-# function in appwrite.config.json targets node-24.
+# Patch appwrite/.env for local setup:
+# - Add node-24 to _APP_FUNCTIONS_RUNTIMES (installer omits it; functions target node-24).
+# - Disable _APP_OPTIONS_ABUSE so batch-pushing all functions does not hit rate limits.
 $envFile = Join-Path (Get-Location) "appwrite\.env"
 
-if ((Test-Path $envFile) -and -not (Select-String -Path $envFile -Pattern '^_APP_FUNCTIONS_RUNTIMES=.*node-24' -Quiet)) {
-    Write-Host "Enabling the node-24 function runtime ..."
-    $content = [System.IO.File]::ReadAllText($envFile)
-    $nl = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
+if (Test-Path $envFile) {
+    $needNode24 = -not (Select-String -Path $envFile -Pattern '^_APP_FUNCTIONS_RUNTIMES=.*node-24' -Quiet)
+    $needDisableAbuse = -not (Select-String -Path $envFile -Pattern '^_APP_OPTIONS_ABUSE=("disabled"|disabled)\s*$' -CaseSensitive -Quiet)
 
-    if ($content -match '(?m)^_APP_FUNCTIONS_RUNTIMES="') {
-        $content = $content -replace '(?m)^(_APP_FUNCTIONS_RUNTIMES="[^"\r\n]*)"(\r?)$', '$1,node-24"$2'
-    }
-    else {
-        $content = $content.TrimEnd([char[]]"`r`n") + $nl + '_APP_FUNCTIONS_RUNTIMES="node-24"' + $nl
-    }
+    if ($needNode24 -or $needDisableAbuse) {
+        $content = [System.IO.File]::ReadAllText($envFile)
+        $nl = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
 
-    [System.IO.File]::WriteAllText($envFile, $content)
-    Push-Location appwrite
-    docker compose up -d
-    Pop-Location
+        if ($needNode24) {
+            Write-Host "Enabling the node-24 function runtime ..."
+            if ($content -match '(?m)^_APP_FUNCTIONS_RUNTIMES="') {
+                $content = $content -replace '(?m)^(_APP_FUNCTIONS_RUNTIMES="[^"\r\n]*)"(\r?)$', '$1,node-24"$2'
+            }
+            else {
+                $content = $content.TrimEnd([char[]]"`r`n") + $nl + '_APP_FUNCTIONS_RUNTIMES="node-24"' + $nl
+            }
+        }
+
+        if ($needDisableAbuse) {
+            Write-Host "Disabling Appwrite abuse protection for local setup ..."
+            if ($content -match '(?m)^_APP_OPTIONS_ABUSE=') {
+                $content = $content -replace '(?m)^_APP_OPTIONS_ABUSE=[^\r\n]*(\r?)$', '_APP_OPTIONS_ABUSE="disabled"$1'
+            }
+            else {
+                $content = $content.TrimEnd([char[]]"`r`n") + $nl + '_APP_OPTIONS_ABUSE="disabled"' + $nl
+            }
+        }
+
+        [System.IO.File]::WriteAllText($envFile, $content)
+        Push-Location appwrite
+        docker compose up -d
+        Pop-Location
+    }
 }
 
 $projectId = "resonate"

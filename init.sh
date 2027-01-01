@@ -50,29 +50,55 @@ else
         --interactive=N --http-port=80 --https-port=443 --database=mariadb --topology=combined
 fi
 
-# Add node-24 to _APP_FUNCTIONS_RUNTIMES; the installer omits it, but every
-# function in appwrite.config.json targets node-24.
-if [ -f appwrite/.env ] && ! grep -q '^_APP_FUNCTIONS_RUNTIMES=.*node-24' appwrite/.env; then
-    echo "Enabling the node-24 function runtime ..."
-    MSYS_NO_PATHCONV=1 docker run --rm -i -v "$(pwd)"/appwrite:/w \
-        -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" alpine sh -s <<'EOS'
+# Patch appwrite/.env for local setup:
+# - Add node-24 to _APP_FUNCTIONS_RUNTIMES (installer omits it; functions target node-24).
+# - Disable _APP_OPTIONS_ABUSE so batch-pushing all functions does not hit rate limits.
+if [ -f appwrite/.env ]; then
+    needNode24=0
+    needDisableAbuse=0
+    grep -q '^_APP_FUNCTIONS_RUNTIMES=.*node-24' appwrite/.env || needNode24=1
+    grep -Eq '^_APP_OPTIONS_ABUSE=("disabled"|disabled)[[:space:]]*$' appwrite/.env || needDisableAbuse=1
+
+    if [ "$needNode24" -eq 1 ] || [ "$needDisableAbuse" -eq 1 ]; then
+        if [ "$needNode24" -eq 1 ]; then
+            echo "Enabling the node-24 function runtime ..."
+        fi
+        if [ "$needDisableAbuse" -eq 1 ]; then
+            echo "Disabling Appwrite abuse protection for local setup ..."
+        fi
+        MSYS_NO_PATHCONV=1 docker run --rm -i -v "$(pwd)"/appwrite:/w \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            -e NEED_NODE24="$needNode24" -e NEED_DISABLE_ABUSE="$needDisableAbuse" \
+            alpine sh -s <<'EOS'
 set -e
-if grep -q '^_APP_FUNCTIONS_RUNTIMES="' /w/.env; then
-    sed -i 's|^_APP_FUNCTIONS_RUNTIMES="\(.*\)"|_APP_FUNCTIONS_RUNTIMES="\1,node-24"|' /w/.env
-else
-    echo '_APP_FUNCTIONS_RUNTIMES="node-24"' >> /w/.env
+if [ "$NEED_NODE24" -eq 1 ]; then
+    if grep -q '^_APP_FUNCTIONS_RUNTIMES="' /w/.env; then
+        sed -i 's|^_APP_FUNCTIONS_RUNTIMES="\(.*\)"|_APP_FUNCTIONS_RUNTIMES="\1,node-24"|' /w/.env
+    else
+        if [ -n "$(tail -c 1 /w/.env)" ]; then printf '\n' >> /w/.env; fi
+        echo '_APP_FUNCTIONS_RUNTIMES="node-24"' >> /w/.env
+    fi
+fi
+if [ "$NEED_DISABLE_ABUSE" -eq 1 ]; then
+    if grep -q '^_APP_OPTIONS_ABUSE=' /w/.env; then
+        sed -i 's|^_APP_OPTIONS_ABUSE=.*|_APP_OPTIONS_ABUSE="disabled"|' /w/.env
+    else
+        if [ -n "$(tail -c 1 /w/.env)" ]; then printf '\n' >> /w/.env; fi
+        echo '_APP_OPTIONS_ABUSE="disabled"' >> /w/.env
+    fi
 fi
 chown -R "$HOST_UID:$HOST_GID" /w
 EOS
-    if [ "$OS_TYPE" = "Linux" ]; then
-        MSYS_NO_PATHCONV=1 docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$(pwd)"/appwrite:/usr/src/code/appwrite:rw \
-            -w /usr/src/code/appwrite \
-            --entrypoint docker \
-            "$appwriteImage" compose up -d
-    else
-        (cd appwrite && docker compose up -d)
+        if [ "$OS_TYPE" = "Linux" ]; then
+            MSYS_NO_PATHCONV=1 docker run --rm \
+                -v /var/run/docker.sock:/var/run/docker.sock \
+                -v "$(pwd)"/appwrite:/usr/src/code/appwrite:rw \
+                -w /usr/src/code/appwrite \
+                --entrypoint docker \
+                "$appwriteImage" compose up -d
+        else
+            (cd appwrite && docker compose up -d)
+        fi
     fi
 fi
 
